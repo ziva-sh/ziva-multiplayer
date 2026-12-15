@@ -200,11 +200,9 @@ async function checkAllowed(
             // true miss and gets denied.
             positiveCache.delete(userId);
           }
-        } catch (err) {
+        } catch {
           // Refresh failed; keep last-good so the user isn't kicked on a blip.
-          console.error(
-            `multiplayer check refresh failed for ${userId}: ${(err as Error).message}`,
-          );
+          console.error("multiplayer check refresh failed");
         }
       })(),
     );
@@ -219,12 +217,10 @@ async function checkAllowed(
       return decision;
     }
     return decision;
-  } catch (err) {
+  } catch {
     // True miss + transport failure: fail CLOSED. We have no last-good to
     // fall back to and must never let an unverified user in.
-    console.error(
-      `multiplayer check failed (no cached entry) for ${userId}: ${(err as Error).message}`,
-    );
+    console.error("multiplayer check failed (no cached entry)");
     return { allowed: false, reason: AccessReason.CheckUnavailable };
   }
 }
@@ -297,10 +293,8 @@ async function diagnose(request: Request, env: Env): Promise<Response> {
       reason: decision.reason,
       message: diagnosticMessage(decision.reason),
     });
-  } catch (err) {
-    console.error(
-      `multiplayer diagnostic check failed for ${userId}: ${(err as Error).message}`,
-    );
+  } catch {
+    console.error("multiplayer diagnostic check failed");
     return json(
       {
         ok: false,
