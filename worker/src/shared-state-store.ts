@@ -133,7 +133,7 @@ export class SharedStateStore {
       while (i < rows.length && rows[i].k === k) {
         if (rows[i].chunk_index !== expectedIndex) {
           throw new Error(
-            `shared_state chunk sequence broken for key '${k}': expected index ${expectedIndex}, got ${rows[i].chunk_index}`,
+            `shared_state chunk sequence broken: expected index ${expectedIndex}, got ${rows[i].chunk_index}`,
           );
         }
         chunks.push(rows[i].data);

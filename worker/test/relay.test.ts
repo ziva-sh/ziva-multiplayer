@@ -37,6 +37,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -168,7 +169,8 @@ describe("access gate", () => {
         () => expect(fetchMock.pendingInterceptors().length).toBe(0),
         { timeout: 1000 },
       );
-      expect(errors.some((l) => l.includes(warm))).toBe(true);
+      expect(errors).toContain("multiplayer check refresh failed");
+      expect(errors.join(" ")).not.toContain(warm);
     } finally {
       console.error = origError;
       vi.useRealTimers();
@@ -176,11 +178,13 @@ describe("access gate", () => {
 
     // --- true miss, blocking check throws → fail CLOSED ---
     const cold = uid("user-coldfail");
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
     stubCheckError(cold);
     const failed = await connect({ rid: uid("room"), u: cold, stub: false });
     const { code, reason } = await failed.closed;
     expect(code).toBe(1008);
     expect(reason).toBe("check_unavailable");
+    expect(error.mock.calls).toEqual([["multiplayer check failed (no cached entry)"]]);
   });
 });
 
@@ -266,7 +270,8 @@ describe("diagnose", () => {
       expect(body.ok).toBe(false);
       expect(body.reason).toBe("check_unavailable");
       expect(body.message).toContain("could not verify");
-      expect(errors.some((l) => l.includes(u))).toBe(true);
+      expect(errors).toContain("multiplayer diagnostic check failed");
+      expect(errors.join(" ")).not.toContain(u);
     } finally {
       console.error = origError;
     }
@@ -376,6 +381,7 @@ describe("relay", () => {
     await c.next(500);
     await c.next(500);
 
+    const log = vi.spyOn(console, "log");
     const inner = new Uint8Array([0x01, 0x02, 0x03]);
     const recvB = b.next(500);
     const recvC = c.next(500);
@@ -389,6 +395,7 @@ describe("relay", () => {
     expect(Array.from(bp.innerPayload)).toEqual([0x01, 0x02, 0x03]);
     expect(Array.from(cp.innerPayload)).toEqual([0x01, 0x02, 0x03]);
 
+    expect(log.mock.calls.flat().join(" ")).not.toContain('"event":"relay"');
     a.ws.close();
     b.ws.close();
     c.ws.close();
@@ -538,7 +545,7 @@ describe("relay", () => {
     b.ws.close();
   });
 
-  it("logs room_closed with game_id and peer count returns to 0 on full disconnect", async () => {
+  it("logs disconnect counts without game, room or close details", async () => {
     const rid = uid("room-cleanup");
     const g = "game-cleanup";
     const a = await connect({ rid, u: uid("cleanup-a"), g });
@@ -554,8 +561,8 @@ describe("relay", () => {
     };
 
     try {
-      a.ws.close(1000, "bye");
-      b.ws.close(1000, "bye");
+      a.ws.close(1000, "private-reason");
+      b.ws.close(1000, "private-reason");
       await a.closed;
       await b.closed;
 
@@ -566,17 +573,12 @@ describe("relay", () => {
         expect(state.getWebSockets().length).toBe(0);
       });
 
-      const sawRoomClosed = logs.some((line) =>
-        line.includes('"event":"room_closed"'),
-      );
-      expect(sawRoomClosed).toBe(true);
-      // The emit carries game_id now — the close-time peer_left event for this
-      // game must include it.
-      const sawGameId = logs.some(
-        (line) =>
-          line.includes('"event":"peer_left"') && line.includes(`"gameId":"${g}"`),
-      );
-      expect(sawGameId).toBe(true);
+      const closed = logs.find((line) => line.includes('"event":"room_closed"'));
+      expect(closed).toContain('"peerCount":0');
+      expect(logs.some((line) => line.includes('"event":"peer_left"'))).toBe(true);
+      for (const value of [rid, g, "cleanup-a", "cleanup-b", "private-reason"]) {
+        expect(logs.join(" ")).not.toContain(value);
+      }
     } finally {
       console.log = origLog;
     }
