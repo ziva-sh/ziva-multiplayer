@@ -28,6 +28,10 @@ new_sqlite_classes = ["ConnRateDO"]
 binding = "MULTIPLAYER_EVENTS"
 dataset = "multiplayer"
 
+[[analytics_engine_datasets]]
+binding = "INGRESS"
+dataset = "relayIngressLocal"
+
 [[ratelimits]]
 name = "EDGE"
 namespace_id = "902700"
@@ -70,6 +74,10 @@ new_sqlite_classes = ["ConnRateDO"]
 binding = "MULTIPLAYER_EVENTS"
 dataset = "multiplayer"
 
+[[env.staging.analytics_engine_datasets]]
+binding = "INGRESS"
+dataset = "relayIngressStaging"
+
 [[env.staging.ratelimits]]
 name = "EDGE"
 namespace_id = "902702"
@@ -106,6 +114,10 @@ new_sqlite_classes = ["ConnRateDO"]
 [[env.production.analytics_engine_datasets]]
 binding = "MULTIPLAYER_EVENTS"
 dataset = "multiplayer"
+
+[[env.production.analytics_engine_datasets]]
+binding = "INGRESS"
+dataset = "relayIngress"
 
 [[env.production.ratelimits]]
 name = "EDGE"

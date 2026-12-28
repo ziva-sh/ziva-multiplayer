@@ -302,6 +302,8 @@ async function diagnose(url: URL, env: Env, ip: string): Promise<Response> {
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    // Counted before every rejection: the ingress alert must see floods the limiter turns away.
+    env.INGRESS.writeDataPoint({ doubles: [1] });
     const ip = request.headers.get("CF-Connecting-IP");
     if (!ip) return new Response(null, { status: 403 });
     if (!(await env.EDGE.limit({ key: ip })).success) {
