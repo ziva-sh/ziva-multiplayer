@@ -637,9 +637,8 @@ export class RoomDO extends DurableObject<Env> {
       .exec("SELECT 1 FROM room_state WHERE key = 'legacy_checked'")
       .toArray();
     if (checked.length > 0) return;
-    const listed = this.env.LEGACY_ROOM_HASHES.split(",").includes(
-      await legacyRoomHash(gameId, roomId),
-    );
+    const hash = await legacyRoomHash(gameId, roomId);
+    const listed = this.env.LEGACY_ROOM_HASHES.split(",").includes(hash);
     const legacy = await this.env.ROOM.getByName(roomId).exportLegacyState(listed);
     if (legacy) {
       const { copy } = legacy;
@@ -659,6 +658,7 @@ export class RoomDO extends DurableObject<Env> {
         bytesIn: 0,
         bytesOut: 0,
         peerCount: 0,
+        legacyRoomHash: hash,
         extra: { worldBytes: legacy.worldBytes, stateKeys: legacy.stateKeys },
       });
     }
@@ -816,21 +816,21 @@ export class RoomDO extends DurableObject<Env> {
     bytesIn: number;
     bytesOut: number;
     peerCount: number;
+    legacyRoomHash?: string;
     extra?: Record<string, unknown>;
   }): void {
-    // Console log doubles as observable signal in `wrangler tail` and in tests.
-    console.log(
-      JSON.stringify({
-        event: ev.event_type,
-        devUserId: ev.devUserId,
-        gameId: ev.gameId,
-        roomId: ev.roomId,
-        bytesIn: ev.bytesIn,
-        bytesOut: ev.bytesOut,
-        peerCount: ev.peerCount,
-        ...(ev.extra ?? {}),
-      }),
-    );
+    // Successful packets still count toward usage without a console entry per frame.
+    if (!["relay", "auth", "state_set", "world_saved"].includes(ev.event_type)) {
+      console.log(
+        JSON.stringify({
+          event: ev.event_type,
+          bytesIn: ev.bytesIn,
+          bytesOut: ev.bytesOut,
+          peerCount: ev.peerCount,
+          legacyRoomHash: ev.legacyRoomHash,
+        }),
+      );
+    }
 
     // Analytics Engine — prod sink the rollup cron reads from. Schema:
     //   blobs[0]: event_type
@@ -854,13 +854,8 @@ export class RoomDO extends DurableObject<Env> {
           doubles: [ev.bytesIn, ev.bytesOut, ev.peerCount],
           indexes: [ev.devUserId],
         });
-      } catch (err) {
-        console.log(
-          JSON.stringify({
-            event: "ae_write_error",
-            error: String((err as Error).message ?? err),
-          }),
-        );
+      } catch {
+        console.error(JSON.stringify({ event: "ae_write_error" }));
       }
     }
 
@@ -885,13 +880,8 @@ export class RoomDO extends DurableObject<Env> {
             ts: Date.now(),
             ...(ev.extra ?? {}),
           }),
-        }).catch((err) => {
-          console.log(
-            JSON.stringify({
-              event: "log_drain_post_error",
-              error: String((err as Error).message ?? err),
-            }),
-          );
+        }).catch(() => {
+          console.error(JSON.stringify({ event: "log_drain_post_error" }));
         }),
       );
     }

@@ -3,6 +3,14 @@ main = "src/index.ts"
 compatibility_date = "2025-05-01"
 compatibility_flags = ["nodejs_compat"]
 
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+# Relay URLs contain room, game and user identifiers. Log explicit events only.
+invocation_logs = false
+
 # Hibernation API requires the Durable Object to be class-bound and listed in
 # new_sqlite_classes so its state is durable across hibernation.
 [[durable_objects.bindings]]

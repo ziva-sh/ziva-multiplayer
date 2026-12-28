@@ -70,7 +70,7 @@ describe("legacy room migration", () => {
     b.ws.close();
   });
 
-  it("logs an unlisted legacy room's data without copying it", async () => {
+  it("identifies an unlisted legacy room by its migration hash without copying it", async () => {
     const rid = `room-legacy-unlisted-${crypto.randomUUID()}`;
     await seedLegacyRoom(rid);
     const log = vi.spyOn(console, "log");
@@ -80,14 +80,10 @@ describe("legacy room migration", () => {
     expect(frames.has(WORLD_LOAD)).toBe(false);
     expect(frames.has(STATE_SNAPSHOT)).toBe(false);
     const events = log.mock.calls.map((c) => String(c[0]));
-    expect(
-      events.some(
-        (e) =>
-          e.includes('"event":"legacy_room_unmigrated"') &&
-          e.includes('"gameId":"game-other"') &&
-          e.includes(`"roomId":"${rid}"`),
-      ),
-    ).toBe(true);
+    const event = events.find((line) => line.includes('"event":"legacy_room_unmigrated"'));
+    expect(event).toMatch(/"legacyRoomHash":"[0-9a-f]{16}"/);
+    expect(event).not.toContain(rid);
+    expect(event).not.toContain("game-other");
     a.ws.close();
   });
 });
