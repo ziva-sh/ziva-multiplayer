@@ -11,7 +11,7 @@ import {
   CONN_RATE_LIMIT_PER_UG,
   CONN_RATE_WINDOW_MS,
 } from "./conn-rate-do";
-import { RoomDO, roomKey } from "./room-do";
+import { RoomDO, roomKey, acceptAndClose, TIME_UP } from "./room-do";
 
 export { ConnRateDO, RoomDO };
 
@@ -39,34 +39,18 @@ type CheckDeniedReason =
   | typeof AccessReason.NotAllowed;
 
 type AccessDecision =
-  | { allowed: true; reason: typeof AccessReason.Ok }
+  | { allowed: true; reason: typeof AccessReason.Ok; freeMinutes?: number }
   | { allowed: false; reason: CheckDeniedReason | typeof AccessReason.CheckUnavailable };
 
 // Positive cache TTL. After this a cached user is "stale" — still served from
 // last-good, but a background refresh fires (see stale-while-revalidate below).
 const POSITIVE_TTL_MS = 60_000;
 
-// /check is given a short edge cacheTtl so bursts of true-misses for the same
-// user collapse onto one origin hit.
-const CHECK_CACHE_TTL_SECONDS = 30;
-
 // Isolate-global positive cache. There is intentionally NO negative cache:
 // a "not allowed" answer is never remembered, so an unsubscribe/resubscribe
 // takes effect on the very next true-miss check. Abuse from the resulting
 // uncached re-checks is bounded by ConnRateDO.
 const positiveCache = new Map<string, { expiresAt: number }>();
-
-// Accept the WS upgrade then immediately close with the given code/reason.
-// Used for failures that occur after the upgrade decision but before we hand
-// control to the DO — clients always see a WS close instead of a surprise
-// HTTP error.
-function acceptAndClose(code: number, reason: string): Response {
-  const pair = new WebSocketPair();
-  const server = pair[1];
-  server.accept();
-  server.close(code, reason);
-  return new Response(null, { status: 101, webSocket: pair[0] });
-}
 
 function json(data: unknown, init: ResponseInit = {}): Response {
   const headers = new Headers(init.headers);
@@ -146,15 +130,19 @@ async function fetchAccessDecision(env: Env, userId: string): Promise<AccessDeci
     ? `&x-vercel-protection-bypass=${encodeURIComponent(bypassToken)}`
     : "";
   const res = await fetch(
-    `${env.ZIVA_API_BASE}/api/multiplayer/check?u=${encodeURIComponent(userId)}${bypass}`,
-    { cf: { cacheTtl: CHECK_CACHE_TTL_SECONDS } },
+    `${env.ZIVA_API_BASE}/api/multiplayer/check?u=${encodeURIComponent(userId)}&freeRooms=2${bypass}`,
+    { cf: { cacheEverything: true } },
   );
   if (!res.ok) {
     throw new Error(`check returned ${res.status}`);
   }
-  const body = (await res.json()) as { allowed?: unknown; reason?: unknown };
+  const body = (await res.json()) as { allowed?: unknown; reason?: unknown; freeMinutes?: number };
   if (body.allowed === true) {
-    return { allowed: true, reason: AccessReason.Ok };
+    const limit = body.freeMinutes;
+    if (limit !== undefined &&
+        (!Number.isSafeInteger(limit) || limit <= 0 || body.reason !== AccessReason.Ok))
+      return { allowed: false, reason: AccessReason.NotAllowed };
+    return { allowed: true, reason: AccessReason.Ok, freeMinutes: limit };
   }
   return { allowed: false, reason: normalizeCheckReason(body.reason) };
 }
@@ -193,7 +181,7 @@ async function checkAllowed(
       (async () => {
         try {
           const decision = await fetchAccessDecision(env, userId);
-          if (decision.allowed) {
+          if (decision.allowed && !decision.freeMinutes) {
             positiveCache.set(userId, { expiresAt: Date.now() + POSITIVE_TTL_MS });
           } else {
             // Access revoked while cached — drop so the next attempt is a
@@ -214,10 +202,8 @@ async function checkAllowed(
   // True miss — blocking check.
   try {
     const decision = await fetchAccessDecision(env, userId);
-    if (decision.allowed) {
+    if (decision.allowed && !decision.freeMinutes)
       positiveCache.set(userId, { expiresAt: now + POSITIVE_TTL_MS });
-      return decision;
-    }
     return decision;
   } catch (err) {
     // True miss + transport failure: fail CLOSED. We have no last-good to
@@ -255,8 +241,7 @@ async function withinConnRate(
   return ipOk && ugOk;
 }
 
-async function diagnose(request: Request, env: Env): Promise<Response> {
-  const url = new URL(request.url);
+async function diagnose(url: URL, env: Env, ip: string): Promise<Response> {
   const versionRaw = url.searchParams.get("v");
   const version = versionRaw === null ? 1 : Number(versionRaw);
   const userId = url.searchParams.get("u");
@@ -281,7 +266,6 @@ async function diagnose(request: Request, env: Env): Promise<Response> {
     );
   }
 
-  const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
   if (!(await withinConnRate(env, ip, userId, gameId))) {
     return json({
       ok: false,
@@ -292,6 +276,10 @@ async function diagnose(request: Request, env: Env): Promise<Response> {
 
   try {
     const decision = await fetchAccessDecision(env, userId);
+    if (decision.allowed && decision.freeMinutes &&
+        await env.ROOM.getByName(JSON.stringify([userId])).exhausted(decision.freeMinutes)) {
+      return json({ ok: false, reason: "free_minutes_exhausted", message: TIME_UP });
+    }
     return json({
       ok: decision.allowed,
       reason: decision.reason,
@@ -314,12 +302,22 @@ async function diagnose(request: Request, env: Env): Promise<Response> {
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    // Counted before every rejection: the ingress alert must see floods the limiter turns away.
+    env.INGRESS.writeDataPoint({ doubles: [1] });
+    const ip = request.headers.get("CF-Connecting-IP");
+    if (!ip) return new Response(null, { status: 403 });
+    if (!(await env.EDGE.limit({ key: ip })).success) {
+      return withDiagnosticCors(json(
+        { ok: false, reason: AccessReason.RateLimited, message: diagnosticMessage(AccessReason.RateLimited) },
+        { status: 429, headers: { "Retry-After": "60" } },
+      ));
+    }
     const url = new URL(request.url);
     if (url.pathname === "/diagnose") {
       if (request.method === "OPTIONS") {
         return diagnosticOptions();
       }
-      return withDiagnosticCors(await diagnose(request, env));
+      return withDiagnosticCors(await diagnose(url, env, ip));
     }
 
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
@@ -341,7 +339,6 @@ export default {
 
     // Bound raw attempts FIRST so the no-negative-cache /check below can't be
     // weaponized into unbounded origin fan-out.
-    const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
     if (!(await withinConnRate(env, ip, userId, gameId))) {
       return acceptAndClose(1008, AccessReason.RateLimited);
     }
@@ -351,11 +348,15 @@ export default {
       return acceptAndClose(1008, decision.reason);
     }
 
-    const stub = env.ROOM.getByName(roomKey(gameId, room));
+    const account = env.ROOM.getByName(JSON.stringify([userId]));
+    const resume = !decision.freeMinutes && await account.hasRoom(gameId, room);
+    const stub = decision.freeMinutes || resume ? account : env.ROOM.getByName(roomKey(gameId, room));
 
     // Forward the upgrade. The DO trusts these headers because only this
     // Worker (same script binding) can set them.
     const upstreamReq = new Request(request.url, request);
+    upstreamReq.headers.set("X-Ziva-Free-Minutes", String(decision.freeMinutes ?? 0));
+    upstreamReq.headers.set("X-Ziva-Resume", String(resume));
     upstreamReq.headers.set("X-Ziva-Sub", userId);
     upstreamReq.headers.set("X-Ziva-Game", gameId);
     upstreamReq.headers.set("X-Ziva-Rid", room);

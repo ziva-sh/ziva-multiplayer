@@ -23,11 +23,16 @@ parameters on the upgrade URL:
 
 The room id comes from the `/r/<room>` path segment, not a query param.
 
+Before account checks, each Cloudflare location limits an IP to approximately
+180 requests per minute across all routes, including diagnostic preflights
+and WebSocket upgrades. Missing IP returns HTTP 403; excess requests get
+HTTP 429 with Retry-After: 60 before the upgrade. Existing sockets stay open.
+
 These values are not secrets; they say *which* account a connection belongs
 to. On each upgrade the Worker bounds raw attempts with `ConnRateDO` (per-IP
-and per-`(u,g)`), then asks the Ziva web app `GET /api/multiplayer/check?u=<u>`
-whether that account may connect (Pro or Ultra plan, under its monthly
-bandwidth cap). A denied or unavailable check rejects the upgrade with WS
+and per-`(u,g)`), then asks the Ziva web app `GET /api/multiplayer/check?u=<u>&freeRooms=2`.
+Only a limit-aware Worker can receive `freeMinutes` on an allowed response.
+The account clock is authoritative for this quota. Only paid successes are cached. A denied or unavailable check rejects the upgrade with WS
 close code `1008` — the WebSocket is accepted then immediately closed, never
 fully established. Missing `u`, `g`, or room → `1008` `missing_params`.
 
@@ -56,12 +61,29 @@ does not expose WebSocket close reasons directly.
 2. Worker checks access (see Authentication) and forwards to the `RoomDO`
    named by `(game_id, room)`. The same room name in another game is a
    different room, with its own peers and saved data.
-3. RoomDO assigns the next monotonic `peer_id` (starting at 1) and accepts
-   the socket via the Hibernation API.
+3. RoomDO assigns a monotonic `peer_id` and accepts the socket via the
+   Hibernation API. Each new free session starts over at peer 2 (1 is the
+   relay). Late disconnects from earlier sessions cannot evict that host.
 4. Server sends a `welcome` envelope to the new peer.
 5. Peers exchange `data` envelopes until they disconnect.
 
-Limits enforced per room:
+Free rooms use a single account-scoped RoomDO across games. Until everyone
+leaves, a room keeps its original limits, even after a plan upgrade. Once empty,
+the next paid session uses the original game-scoped key and saved worlds.
+New free sessions wait for any paid room on the same game and link to empty.
+
+- One free room, four seats including the host, 30 attempts per UTC minute
+  across games. Occupied UTC minutes count even when idle. A final partial
+  minute may go uncounted if everyone leaves before the alarm runs. The free
+  budget (600 minutes, or 10 hours) resets at UTC month rollover; /diagnose
+  checks exhaustion only. The minute alarm closes a free room after 15 minutes
+  without incoming player messages and stops charging.
+- 120 messages and 32 KiB/s per socket. No persisted worlds or shared state.
+  Free limits close with 1008 and a sentence.
+- New Web exports opt in with `notices=1`. The wrapper consumes the text frame
+  `ziva:two-minutes` before Godot receives it. Other clients see binary only.
+
+Paid limits enforced per room:
 
 - **Room cap**: 32 concurrent connections. The 33rd upgrade is rejected with
   close code `1008` and reason `room_full`.

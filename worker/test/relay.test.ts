@@ -209,7 +209,7 @@ describe("diagnose", () => {
   it("handles browser preflight for relay diagnostics", async () => {
     const res = await SELF.fetch("http://relay.test/diagnose", {
       method: "OPTIONS",
-      headers: { Origin: "http://localhost:5173" },
+      headers: { Origin: "http://localhost:5173", "CF-Connecting-IP": "192.0.2.53" },
     });
 
     expect(res.status).toBe(204);
@@ -271,6 +271,32 @@ describe("diagnose", () => {
       console.error = origError;
     }
   });
+});
+
+it("rejects requests without an edge address before handling diagnostics", async () => {
+  const res = await SELF.fetch("http://relay.test/diagnose", { method: "OPTIONS" });
+  expect(res.status).toBe(403);
+});
+
+it("shares one edge budget across preflights, diagnostics and upgrades per IP", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.UTC(2030, 0, 1));
+  const key = "192.0.2.55";
+  const headers = { "CF-Connecting-IP": key };
+  const url = "http://relay.test/diagnose";
+  await Promise.all(Array.from({ length: 179 }, () => env.EDGE.limit({ key })));
+  expect((await SELF.fetch(url, { method: "OPTIONS", headers })).status).toBe(204);
+  for (const res of [
+    await SELF.fetch(url, { headers }),
+    await SELF.fetch("http://relay.test/r/test", { headers: { ...headers, Upgrade: "websocket" } }),
+  ]) {
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Retry-After")).toBe("60");
+  }
+  const other = await SELF.fetch(url, {
+    method: "OPTIONS", headers: { "CF-Connecting-IP": "192.0.2.56" },
+  });
+  expect(other.status).toBe(204);
 });
 
 // ---- ConnRateDO connection-rate limiter ----
@@ -397,7 +423,7 @@ describe("relay", () => {
   it("rejects missing required params (u/g) with close code 1008", async () => {
     // No u/g in the query → the gate closes before any room routing.
     const res = await SELF.fetch(`http://relay.test/r/${uid("room")}?v=1`, {
-      headers: { Upgrade: "websocket" },
+      headers: { Upgrade: "websocket", "CF-Connecting-IP": "192.0.2.54" },
     });
     expect(res.status).toBe(101);
     const ws = res.webSocket!;
