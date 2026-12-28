@@ -62,6 +62,7 @@ export interface ConnectOptions {
   g?: string;
   v?: number | string;
   ip?: string;
+  notices?: string;
   // When set, register a one-shot `/check → {allowed:true}` stub for `u`
   // immediately before connecting. Most relay tests just want a working
   // connection and don't care about the check; they leave this on.
@@ -105,6 +106,7 @@ export async function connect(opts: ConnectOptions = {}): Promise<Connection> {
   params.set("u", u);
   params.set("g", g);
   params.set("v", String(v));
+  if (opts.notices !== undefined) params.set("notices", opts.notices);
 
   const res = await SELF.fetch(
     `http://relay.test/r/${encodeURIComponent(rid)}?${params.toString()}`,
